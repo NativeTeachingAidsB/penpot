@@ -296,46 +296,60 @@ RETURNING id, deleted_at;")
   nil)
 
 (defn manage-deleted-organization-teams
-  "For a list of teams, rename those with files and delete those without, then notify users."
-  [cfg {:keys [teams organization-name]}]
-  (let [teams (->> teams (filter uuid?) distinct (into []))]
-    (when (seq teams)
+  "For a deleted organization, preserve org teams unchanged and only prefix or
+  delete member Your Penpot teams depending on whether they still contain files."
+  [cfg {:keys [organization-name teams]}]
+  (let [all-team-ids (->> teams
+                          (map :id)
+                          (filter uuid?)
+                          distinct
+                          (into []))
+        your-penpot-team-ids (->> teams
+                                 (filter :is-your-penpot)
+                                 (map :id)
+                                 (filter uuid?)
+                                 distinct
+                                 (into []))]
+    (when (seq all-team-ids)
       (let [org-prefix (str "[" (d/sanitize-string organization-name) "] ")]
         (db/tx-run!
          cfg
          (fn [{:keys [::db/conn] :as cfg}]
-           (let [teams-array      (db/create-array conn "uuid" teams)
-                 teams-with-files (->> (db/exec! conn [sql:get-teams-files-counts teams-array])
-                                       (filter (fn [{:keys [total]}] (pos? total)))
-                                       (map :team-id)
-                                       (into #{}))
-                 teams-to-keep    (->> teams (filter teams-with-files) (into []))
-                 teams-to-delete  (->> teams (remove teams-with-files) (into []))]
+           (let [teams-with-files (if (seq your-penpot-team-ids)
+                                    (->> (db/exec! conn [sql:get-teams-files-counts
+                                                         (db/create-array conn "uuid" your-penpot-team-ids)])
+                                         (filter (fn [{:keys [total]}] (pos? total)))
+                                         (map :team-id)
+                                         (into #{}))
+                                    #{})
+                 teams-to-prefix  (->> your-penpot-team-ids (filter teams-with-files) (into []))
+                 teams-to-delete  (->> your-penpot-team-ids (remove teams-with-files) (into []))]
 
-             ;; Rename teams that have files in one go
-             (when (seq teams-to-keep)
+             ;; Org teams move to the fallback org unchanged. Only imported
+             ;; Your Penpot teams keep the org prefix when they still have files.
+             (when (seq teams-to-prefix)
                (db/exec! conn [sql:prefix-teams-name-and-unset-default
                                org-prefix
-                               (db/create-array conn "uuid" teams-to-keep)]))
+                               (db/create-array conn "uuid" teams-to-prefix)]))
 
-             ;; Soft-delete empty teams in one go
+             ;; Empty imported Your Penpot teams disappear entirely.
              (soft-delete-teams! cfg teams-to-delete)
 
-             (notifications/notify-organization-deletion cfg organization-name teams teams-to-delete)
+             (notifications/notify-organization-deletion cfg organization-name all-team-ids teams-to-delete)
              nil)))))))
 
 
 (sv/defmethod ::notify-organization-deletion
-  "For a list of teams, rename them with the name of the deleted org, and notify
-   of the deletion to the connected users"
+  "For a deleted organization, preserve org teams and only prefix or delete
+   imported Your Penpot teams before notifying connected users."
   {::doc/added "2.15"
    ::sm/params schema:notify-organization-deletion
    ::rpc/auth false}
   [cfg {:keys [organization-id]}]
   (let [org-summary (nitrate/call cfg :get-org-summary {:organization-id organization-id})
-        teams       (->> (:teams org-summary)
-                         (map :id))]
-    (manage-deleted-organization-teams cfg {:teams teams :organization-name (:name org-summary)})
+        teams       (:teams org-summary)]
+    (manage-deleted-organization-teams cfg {:organization-name (:name org-summary)
+                                            :teams teams})
     nil))
 
 ;; ---- API: notify-user-organizations-deletion
@@ -345,15 +359,17 @@ RETURNING id, deleted_at;")
    [:profile-id ::sm/uuid]])
 
 (sv/defmethod ::notify-user-organizations-deletion
-  "For a given user, find all owned organizations and rename or delete their teams."
+  "For a given user, find all owned organizations and apply the deleted-org
+   transfer rules to their imported Your Penpot teams."
   {::doc/added "2.18"
    ::sm/params schema:notify-user-organizations-deletion}
   [cfg {:keys [profile-id]}]
   (let [owned-orgs (nitrate/call cfg :get-owned-orgs {:profile-id profile-id})]
     (doseq [org owned-orgs]
       (let [organization-name (:name org)
-            teams (map :id (:teams org))]
-        (manage-deleted-organization-teams cfg {:teams teams :organization-name organization-name}))))
+            teams             (:teams org)]
+        (manage-deleted-organization-teams cfg {:organization-name organization-name
+                                                :teams teams}))))
   nil)
 
 
@@ -604,7 +620,7 @@ LEFT JOIN profile AS p
                 [:profile-id ::sm/uuid]
                 [:organization-id ::sm/uuid]
                 [:organization-name ::sm/text]
-                [:default-team-id ::sm/uuid]]
+                [:default-team-id [:maybe ::sm/uuid]]]
    ::db/transaction true}
   [cfg {:keys [profile-id organization-id organization-name default-team-id] :as params}]
   (let [{:keys [valid-teams-to-delete-ids
@@ -639,7 +655,7 @@ LEFT JOIN profile AS p
    ::sm/params [:map
                 [:profile-id ::sm/uuid]
                 [:organization-id ::sm/uuid]
-                [:default-team-id ::sm/uuid]]
+                [:default-team-id [:maybe ::sm/uuid]]]
    ::sm/result schema:get-remove-from-org-summary-result
    ::db/transaction true}
   [cfg {:keys [profile-id organization-id default-team-id]}]

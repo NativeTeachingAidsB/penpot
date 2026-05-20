@@ -20,6 +20,9 @@
 (defn- can-delete-team?
   [{:keys [is-org-owner? permission-value team-perms allow-org-owner-delete?]}]
   (cond
+    ;; Org owners can always delete teams inside their organizations.
+    is-org-owner?
+    true
     (= permission-value "onlyMe")
     (and allow-org-owner-delete? is-org-owner?)
     (= permission-value "onlyOwners")

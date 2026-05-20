@@ -792,8 +792,7 @@
                                                :permissions (dm/get-in team [:organization :permissions])}
                                    :profile-id profile-id
                                    :team-perms perms
-                                   ;; `onlyMe` is for a future org-level flow.
-                                   :allow-org-owner-delete? false})
+                                   :allow-org-owner-delete? true})
           (boolean (:is-owner perms)))]
 
     (when-not can-delete?

@@ -17,6 +17,7 @@
    [app.db :as db]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.notifications :as notifications]
@@ -118,6 +119,18 @@
      JOIN project AS p ON (p.id = f.project_id)
     WHERE p.team_id = ?
       AND f.deleted_at IS NULL")
+
+(defn- team-has-files?
+  [conn team-id]
+  (let [total (-> (db/exec-one! conn [sql:get-team-files-count team-id])
+                  :total)]
+    (pos? (long total))))
+
+(defn- non-deletable-default-team-error?
+  [cause]
+  (let [{:keys [code hint]} (ex-data cause)]
+    (or (= :non-deletable-team code)
+        (= "impossible to delete default team" hint))))
 
 (def ^:private schema:leave-org
   [:map
@@ -221,13 +234,40 @@
                 :code :not-valid-teams))))
 
 
-(defn leave-org
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation] :as params}]
-  (let [org-prefix                 (str "[" (d/sanitize-string name) "] ")
 
-        default-team-files-count    (-> (db/exec-one! conn [sql:get-team-files-count default-team-id])
-                                        :total)
-        delete-default-team?        (= default-team-files-count 0)]
+(defn leave-org
+  [{:keys [::db/conn] :as cfg}
+   {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team?]}]
+  (let [org-prefix                  (str "[" (d/sanitize-string name) "] ")
+        profile-default-team-id     (:default-team-id (profile/get-profile conn profile-id))
+        protected-team-ids          (cond-> []
+                                      profile-default-team-id (conj profile-default-team-id)
+                                      default-team-id (conj default-team-id))
+        protected-team-id?          (fn [team-id]
+                                      (some #(= (str %) (str team-id)) protected-team-ids))
+        requested-team-delete-ids   (->> teams-to-delete (map str) (into #{}))
+        deletable-team-ids          (->> teams-to-delete
+                                         (remove protected-team-id?)
+                                         (remove #(team-has-files? conn %)))
+        deleted-team-id-set         (->> deletable-team-ids (map str) (into #{}))
+        kept-team-delete-ids        (->> requested-team-delete-ids
+                                         (remove #(contains? deleted-team-id-set %))
+                                         (into #{}))
+        same-as-profile-default?    (and profile-default-team-id
+                                         default-team-id
+                                         (= (str profile-default-team-id) (str default-team-id)))
+        ;; Keep when explicitly requested, when it has files,
+        ;; or when deleting it would break the profile default team.
+        keep-default-team?          (or keep-default-team?
+                                        (and default-team-id (team-has-files? conn default-team-id))
+                                        same-as-profile-default?)
+        kept-default-team-ids       (cond-> #{}
+                                      (and default-team-id keep-default-team?)
+                                      (conj (str default-team-id)))
+        detach-from-org-team-ids    (->> (concat kept-team-delete-ids
+                                                 kept-default-team-ids)
+                                         distinct
+                                         (into []))]
 
 
 
@@ -238,20 +278,34 @@
 
     (assert-membership cfg profile-id id)
 
-    ;; delete the teams-to-delete
-    (doseq [id teams-to-delete]
-      (teams/delete-team cfg {:profile-id profile-id :team-id id}))
+    ;; delete only eligible teams (non-protected and without files)
+    (doseq [id deletable-team-ids]
+      (teams/delete-team cfg {:profile-id profile-id
+                              :team-id id}))
 
     ;; leave the teams-to-leave
     (doseq [{:keys [id reassign-to]} teams-to-leave]
       (teams/leave-team cfg {:profile-id profile-id :id id :reassign-to reassign-to}))
 
-    ;; Delete default-team-id if empty; otherwise keep it and prefix the name.
-    (if delete-default-team?
-      (do
-        (db/update! conn :team {:is-default false} {:id default-team-id})
-        (teams/delete-team cfg {:profile-id profile-id :team-id default-team-id}))
-      (db/exec! conn [sql:prefix-team-name-and-unset-default org-prefix default-team-id]))
+    ;; Process org "Your Penpot" team: keep with prefix if needed, otherwise delete.
+    (when default-team-id
+      (if keep-default-team?
+        (db/exec! conn [sql:prefix-team-name-and-unset-default org-prefix default-team-id])
+        (do
+          (db/update! conn :team {:is-default false} {:id default-team-id})
+          (try
+            (teams/delete-team cfg {:profile-id profile-id
+                                    :team-id default-team-id})
+            (catch Throwable cause
+              (if (non-deletable-default-team-error? cause)
+                (db/exec! conn [sql:prefix-team-name-and-unset-default org-prefix default-team-id])
+                (throw cause)))))))
+
+    ;; Detach retained owned teams from the organization in Nitrate.
+    ;; Nitrate will rehome them to its fallback/default org.
+    (doseq [team-id detach-from-org-team-ids]
+      (nitrate/call cfg :remove-team-from-org {:team-id team-id
+                                               :organization-id id}))
 
     ;; Api call to nitrate
     (nitrate/call cfg :remove-profile-from-org {:profile-id profile-id :organization-id id})

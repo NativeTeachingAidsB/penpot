@@ -487,9 +487,9 @@
 
     ;; Delete owned organizations on the fly (no grace period).
     ;; Nitrate iterates the user's owned orgs and, per org, calls
-    ;; Penpot back via ::notify-organization-deletion which renames
-    ;; the org's teams (prefixed with "[OrgName] ", including the
-    ;; user's "Your Penpot" team) and soft-deletes empty ones.
+    ;; Penpot back via ::notify-organization-deletion which preserves
+    ;; the org's teams unchanged and only prefixes or deletes imported
+    ;; "Your Penpot" teams according to whether they still have files.
     (when (contains? cf/flags :nitrate)
       (nitrate/call cfg :delete-owned-orgs {:profile-id profile-id})
       ;; Remove the user from any remaining org memberships.
