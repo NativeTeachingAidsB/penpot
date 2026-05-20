@@ -132,6 +132,50 @@
     (or (= :non-deletable-team code)
         (= "impossible to delete default team" hint))))
 
+(defn- build-leave-org-plan
+  [{:keys [::db/conn] :as cfg} profile-id default-team-id teams-to-delete keep-default-team?]
+  (let [profile-default-team-id   (:default-team-id (profile/get-profile conn profile-id))
+        protected-team-ids        (cond-> []
+                                    profile-default-team-id (conj profile-default-team-id)
+                                    default-team-id (conj default-team-id))
+        protected-team-id?        (fn [team-id]
+                                    (some #(= (str %) (str team-id)) protected-team-ids))
+        requested-team-delete-ids (->> teams-to-delete (map str) (into #{}))
+        deletable-team-ids        (->> teams-to-delete
+                                       (remove protected-team-id?)
+                                       (remove #(team-has-files? conn %)))
+        deleted-team-id-set       (->> deletable-team-ids (map str) (into #{}))
+        kept-team-delete-ids      (->> requested-team-delete-ids
+                                       (remove #(contains? deleted-team-id-set %))
+                                       (into #{}))
+        same-as-profile-default?  (and profile-default-team-id
+                                       default-team-id
+                                       (= (str profile-default-team-id) (str default-team-id)))
+        keep-default-team?        (or keep-default-team?
+                                      (and default-team-id (team-has-files? conn default-team-id))
+                                      same-as-profile-default?)
+        kept-default-team-ids     (cond-> #{}
+                                    (and default-team-id keep-default-team?)
+                                    (conj (str default-team-id)))
+        detach-from-org-team-ids  (->> (concat kept-team-delete-ids
+                                               kept-default-team-ids)
+                                       distinct
+                                       (into []))]
+    {:deletable-team-ids       deletable-team-ids
+     :kept-team-delete-ids     kept-team-delete-ids
+     :keep-default-team?       keep-default-team?
+     :delete-default-team?     (boolean (and default-team-id
+                                             (not keep-default-team?)))
+     :detach-from-org-team-ids detach-from-org-team-ids}))
+
+(defn get-leave-org-summary
+  [cfg profile-id default-team-id teams-to-delete teams-to-transfer-count teams-to-exit-count]
+  (let [{:keys [deletable-team-ids delete-default-team?]} (build-leave-org-plan cfg profile-id default-team-id teams-to-delete nil)]
+    {:teams-to-delete   (+ (count deletable-team-ids)
+                           (if delete-default-team? 1 0))
+     :teams-to-transfer teams-to-transfer-count
+     :teams-to-exit     teams-to-exit-count}))
+
 (def ^:private schema:leave-org
   [:map
    [:id ::sm/uuid]
@@ -144,6 +188,17 @@
      [:map
       [:id ::sm/uuid]
       [:reassign-to {:optional true} ::sm/uuid]]]]])
+
+(def ^:private schema:get-leave-org-summary-result
+  [:map
+   [:teams-to-delete ::sm/int]
+   [:teams-to-transfer ::sm/int]
+   [:teams-to-exit ::sm/int]])
+
+(def ^:private schema:get-leave-org-summary
+  [:map
+   [:id ::sm/uuid]
+   [:default-team-id [:maybe ::sm/uuid]]])
 
 
 (defn- get-organization-teams-for-user
@@ -238,36 +293,10 @@
 (defn leave-org
   [{:keys [::db/conn] :as cfg}
    {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team?]}]
-  (let [org-prefix                  (str "[" (d/sanitize-string name) "] ")
-        profile-default-team-id     (:default-team-id (profile/get-profile conn profile-id))
-        protected-team-ids          (cond-> []
-                                      profile-default-team-id (conj profile-default-team-id)
-                                      default-team-id (conj default-team-id))
-        protected-team-id?          (fn [team-id]
-                                      (some #(= (str %) (str team-id)) protected-team-ids))
-        requested-team-delete-ids   (->> teams-to-delete (map str) (into #{}))
-        deletable-team-ids          (->> teams-to-delete
-                                         (remove protected-team-id?)
-                                         (remove #(team-has-files? conn %)))
-        deleted-team-id-set         (->> deletable-team-ids (map str) (into #{}))
-        kept-team-delete-ids        (->> requested-team-delete-ids
-                                         (remove #(contains? deleted-team-id-set %))
-                                         (into #{}))
-        same-as-profile-default?    (and profile-default-team-id
-                                         default-team-id
-                                         (= (str profile-default-team-id) (str default-team-id)))
-        ;; Keep when explicitly requested, when it has files,
-        ;; or when deleting it would break the profile default team.
-        keep-default-team?          (or keep-default-team?
-                                        (and default-team-id (team-has-files? conn default-team-id))
-                                        same-as-profile-default?)
-        kept-default-team-ids       (cond-> #{}
-                                      (and default-team-id keep-default-team?)
-                                      (conj (str default-team-id)))
-        detach-from-org-team-ids    (->> (concat kept-team-delete-ids
-                                                 kept-default-team-ids)
-                                         distinct
-                                         (into []))]
+  (let [org-prefix (str "[" (d/sanitize-string name) "] ")
+        {:keys [deletable-team-ids
+                keep-default-team?
+                detach-from-org-team-ids]} (build-leave-org-plan cfg profile-id default-team-id teams-to-delete keep-default-team?)]
 
 
 
@@ -320,6 +349,25 @@
    ::db/transaction true}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (leave-org cfg (assoc params :profile-id profile-id)))
+
+
+(sv/defmethod ::get-leave-org-summary
+  {::rpc/auth true
+   ::doc/added "2.18"
+   ::sm/params schema:get-leave-org-summary
+   ::sm/result schema:get-leave-org-summary-result
+   ::db/transaction true}
+  [cfg {:keys [::rpc/profile-id id default-team-id]}]
+  (let [{:keys [valid-teams-to-delete-ids
+                valid-teams-to-transfer
+                valid-teams-to-exit
+                valid-default-team]} (get-valid-teams cfg id profile-id default-team-id)
+        teams-to-transfer-count (count valid-teams-to-transfer)
+        teams-to-exit-count     (count valid-teams-to-exit)]
+    (when-not valid-default-team
+      (ex/raise :type :validation
+                :code :not-valid-teams))
+    (get-leave-org-summary cfg profile-id default-team-id valid-teams-to-delete-ids teams-to-transfer-count teams-to-exit-count)))
 
 
 (def ^:private schema:remove-team-from-org

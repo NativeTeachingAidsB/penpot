@@ -305,11 +305,11 @@ RETURNING id, deleted_at;")
                           distinct
                           (into []))
         your-penpot-team-ids (->> teams
-                                 (filter :is-your-penpot)
-                                 (map :id)
-                                 (filter uuid?)
-                                 distinct
-                                 (into []))]
+                                  (filter :is-your-penpot)
+                                  (map :id)
+                                  (filter uuid?)
+                                  distinct
+                                  (into []))]
     (when (seq all-team-ids)
       (let [org-prefix (str "[" (d/sanitize-string organization-name) "] ")]
         (db/tx-run!
@@ -666,7 +666,10 @@ LEFT JOIN profile AS p
     (when-not valid-default-team
       (ex/raise :type :validation
                 :code :not-valid-teams))
-    {:teams-to-delete   (count valid-teams-to-delete-ids)
-     :teams-to-transfer (count valid-teams-to-transfer)
-     :teams-to-exit     (count valid-teams-to-exit)}))
+    (cnit/get-leave-org-summary cfg
+                                profile-id
+                                default-team-id
+                                valid-teams-to-delete-ids
+                                (count valid-teams-to-transfer)
+                                (count valid-teams-to-exit))))
 

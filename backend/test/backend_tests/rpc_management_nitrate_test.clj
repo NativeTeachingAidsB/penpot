@@ -186,8 +186,10 @@
         expected-start    (str "[" (d/sanitize-string organization-name) "] ")
         org-summary       {:id organization-id
                            :name organization-name
-                           :teams [{:id (:id team-with-files)}
-                                   {:id (:id empty-team)}]}
+                           :teams [{:id (:id team-with-files)
+                                    :is-your-penpot true}
+                                   {:id (:id empty-team)
+                                    :is-your-penpot true}]}
         calls             (atom [])
         submitted         (atom [])
         out               (with-redefs [nitrate/call (fn [_cfg method params]
@@ -254,12 +256,16 @@
         org-2-prefix       (str "[" (d/sanitize-string org-2-name) "] ")
         owned-orgs         [{:id org-1-id
                              :name org-1-name
-                             :teams [{:id (:id org-1-team-files)}
-                                     {:id (:id org-1-team-empty)}]}
+                             :teams [{:id (:id org-1-team-files)
+                                      :is-your-penpot true}
+                                     {:id (:id org-1-team-empty)
+                                      :is-your-penpot true}]}
                             {:id org-2-id
                              :name org-2-name
-                             :teams [{:id (:id org-2-team-files)}
-                                     {:id (:id org-2-team-empty)}]}]
+                             :teams [{:id (:id org-2-team-files)
+                                      :is-your-penpot true}
+                                     {:id (:id org-2-team-empty)
+                                      :is-your-penpot true}]}]
         calls              (atom [])
         submitted          (atom [])
         out                (with-redefs [nitrate/call (fn [_cfg method params]
@@ -920,7 +926,7 @@
                         :organization-id          organization-id
                         :default-team-id (:id org-team)}))]
     (t/is (th/success? out))
-    (t/is (= {:teams-to-delete   0
+    (t/is (= {:teams-to-delete   1
               :teams-to-transfer 0
               :teams-to-exit     0}
              (:result out)))))
@@ -946,7 +952,7 @@
                         :organization-id          organization-id
                         :default-team-id (:id org-team)}))]
     (t/is (th/success? out))
-    (t/is (= {:teams-to-delete   1
+    (t/is (= {:teams-to-delete   2
               :teams-to-transfer 0
               :teams-to-exit     0}
              (:result out)))))
@@ -976,7 +982,7 @@
                         :organization-id          organization-id
                         :default-team-id (:id org-team)}))]
     (t/is (th/success? out))
-    (t/is (= {:teams-to-delete   0
+    (t/is (= {:teams-to-delete   1
               :teams-to-transfer 1
               :teams-to-exit     0}
              (:result out)))))
@@ -1005,7 +1011,7 @@
                         :organization-id          organization-id
                         :default-team-id (:id org-team)}))]
     (t/is (th/success? out))
-    (t/is (= {:teams-to-delete   0
+    (t/is (= {:teams-to-delete   1
               :teams-to-transfer 0
               :teams-to-exit     1}
              (:result out)))))
