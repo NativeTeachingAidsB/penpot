@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.main.data.modal :as modal]
+   [app.main.data.notifications :as ntf]
    [app.main.data.profile :as dprof]
    [app.main.repo :as rp]
    [app.main.store :as st]
@@ -23,7 +24,7 @@
 (mf/defc nitrate-code-activation-modal*
   {::mf/register modal/components
    ::mf/register-as :nitrate-code-activation}
-  [_props]
+  [{:keys [renew?]}]
   (let [value*  (mf/use-state "")
         error*  (mf/use-state nil)
 
@@ -35,7 +36,7 @@
 
         on-accept
         (mf/use-fn
-         (mf/deps value*)
+         (mf/deps value* renew?)
          (fn [_]
            (let [code (str/trim @value*)]
              (when (seq code)
@@ -43,9 +44,13 @@
                     (rx/subs!
                      (fn [_]
                        (modal/hide!)
-                       (st/emit!
-                        (modal/show {:type :nitrate-activation-success})
-                        (dprof/refresh-profile)))
+                       (if renew?
+                         (st/emit!
+                          (dprof/refresh-profile)
+                          (ntf/success (tr "nitrate.subscription.renew-success")))
+                         (st/emit!
+                          (modal/show {:type :nitrate-activation-success})
+                          (dprof/refresh-profile))))
                      (fn [error]
                        ;; TODO: "Already used" is not yet detectable (CC upserts on reuse).
                        (let [code (-> error ex-data :code)]
@@ -69,7 +74,10 @@
                         :icon i/close}]
 
       [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-title)} (tr "nitrate.code-activation.title")]]
+       [:h2 {:class (stl/css :modal-title)}
+        (if renew?
+          (tr "nitrate.code-activation.renew-title")
+          (tr "nitrate.code-activation.title"))]]
 
       [:div {:class (stl/css :modal-content)}
        [:div {:class (stl/css-case :code-field true :invalid (some? @error*))}
