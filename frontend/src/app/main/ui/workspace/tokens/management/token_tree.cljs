@@ -134,6 +134,7 @@
            selected-shapes
            is-selected-inside-layout
            active-theme-tokens
+           active-theme-tokens-not-forced
            tokens-lib
            selected-token-set-id
            on-token-pill-click
@@ -164,13 +165,16 @@
     [:div {:class (stl/css :token-tree-wrapper)}
      (for [node ordered-nodes]
        (if (:leaf node)
-         (let [token (ctob/get-token tokens-lib selected-token-set-id (get-in node [:leaf :id]))]
+         (let [token (ctob/get-token tokens-lib selected-token-set-id (get-in node [:leaf :id]))
+               _ (prn "token" token)
+               _ (.log js/console "active" (clj->js active-theme-tokens-not-forced))]
            [:> token-pill*
             {:token token
              :key (:id (:leaf node))
              :selected-shapes selected-shapes
              :is-selected-inside-layout is-selected-inside-layout
              :active-theme-tokens active-theme-tokens
+             :active-theme-tokens-not-forced active-theme-tokens-not-forced
              :on-click on-token-pill-click
              :on-context-menu on-pill-context-menu}])
          ;; Render segment folder
